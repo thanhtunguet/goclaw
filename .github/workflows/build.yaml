@@ -14,8 +14,37 @@ env:
   DOCKERHUB_IMAGE: thanhtunguet/goclaw-web
 
 jobs:
+  build-frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.30.1 --activate
+
+      - name: Build frontend dist (pnpm)
+        working-directory: ui/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Upload frontend artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: ui/web/dist
+
   build-binaries:
     runs-on: ubuntu-latest
+    needs: [build-frontend]
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -30,6 +59,19 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
+
+      - name: Download frontend artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: ui/web/dist
+
+      - name: Normalize frontend dist path
+        run: |
+          if [ -d ui/web/dist/dist ]; then
+            cp -R ui/web/dist/dist/. ui/web/dist/
+            rm -rf ui/web/dist/dist
+          fi
 
       - name: Resolve version
         id: version
@@ -58,6 +100,7 @@ jobs:
           mkdir -p "$PACKAGE_NAME"
           cp goclaw "$PACKAGE_NAME/"
           cp -R migrations "$PACKAGE_NAME/"
+          cp -R ui/web/dist "$PACKAGE_NAME/"
           (cd "$PACKAGE_NAME" && zip -r "../${PACKAGE_NAME}.zip" .)
 
       - name: Upload artifact
@@ -95,6 +138,7 @@ jobs:
 
   docker-web:
     runs-on: ubuntu-latest
+    needs: [build-frontend]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -117,27 +161,24 @@ jobs:
           IMAGE="${DOCKERHUB_IMAGE}"
           echo "tags=${IMAGE}:latest,${IMAGE}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
+      - name: Download frontend artifact
+        uses: actions/download-artifact@v4
         with:
-          node-version: 22
+          name: frontend-dist
+          path: ui/web/dist
 
-      - name: Enable pnpm
-        run: corepack enable
-
-      - name: Build frontend dist
-        working-directory: ui/web
+      - name: Normalize frontend dist path
         run: |
-          pnpm install --frozen-lockfile
-          pnpm build
+          if [ -d ui/web/dist/dist ]; then
+            cp -R ui/web/dist/dist/. ui/web/dist/
+            rm -rf ui/web/dist/dist
+          fi
 
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ui/web/Dockerfile
-          build-args: |
-            DIST_DIR=ui/web/dist
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.tags.outputs.tags }}
