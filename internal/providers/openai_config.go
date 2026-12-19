@@ -3,6 +3,7 @@ package providers
 import (
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // OpenAIProvider implements Provider for OpenAI-compatible APIs
@@ -25,6 +26,10 @@ type OpenAIProvider struct {
 	noAuthHeader    bool              // when true, doRequest() skips setting Authorization (e.g. Vertex OAuth transport injects its own)
 	ollamaNumCtx    *int              // optional Ollama options.num_ctx override (nil = use queried or default value)
 	thinkingEnabled *bool             // provider-level override for "think" on Ollama endpoints (nil = default off)
+
+	// Native client used when the endpoint is Ollama, built on first request.
+	ollamaOnce   sync.Once
+	ollamaNative *OllamaProvider
 }
 
 func NewOpenAIProvider(name, apiKey, apiBase, defaultModel string) *OpenAIProvider {
@@ -205,7 +210,7 @@ func (p *OpenAIProvider) schemaProviderName() string {
 }
 
 // resolveModel returns the model ID to use for a request.
-// For OpenRouter, model IDs require a provider prefix (e.g. "anthropic/claude-sonnet-4-5-20250929").
+// For OpenRouter, model IDs require a provider prefix (e.g. "anthropic/claude-sonnet-5.5").
 // If the caller passes an unprefixed model, fall back to the provider's default.
 // After alias resolution, checks the registry for forward-compat specs.
 func (p *OpenAIProvider) resolveModel(model string) string {

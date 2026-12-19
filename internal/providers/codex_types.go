@@ -1,5 +1,7 @@
 package providers
 
+import "encoding/json"
+
 // Wire types for the OpenAI Responses API (Codex flow).
 
 type codexAPIResponse struct {
@@ -32,8 +34,21 @@ type codexItem struct {
 }
 
 type codexContent struct {
-	Type string `json:"type"` // "output_text"
-	Text string `json:"text"`
+	Type    string `json:"type"` // "output_text", "refusal"
+	Text    string `json:"text"`
+	Refusal string `json:"refusal,omitempty"`
+}
+
+// visibleText returns the assistant-visible text of a message content part.
+// A refusal carries its explanation in the refusal field instead of text.
+func (c codexContent) visibleText() string {
+	switch c.Type {
+	case "output_text":
+		return c.Text
+	case "refusal":
+		return c.Refusal
+	}
+	return ""
 }
 
 type codexSummary struct {
@@ -64,6 +79,7 @@ type codexSSEEvent struct {
 	Type              string            `json:"type"`
 	Delta             string            `json:"delta,omitempty"`
 	Text              string            `json:"text,omitempty"`
+	Refusal           string            `json:"refusal,omitempty"` // response.refusal.done
 	ItemID            string            `json:"item_id,omitempty"`
 	OutputIndex       int               `json:"output_index,omitempty"`
 	ContentIndex      int               `json:"content_index,omitempty"`
@@ -73,6 +89,9 @@ type codexSSEEvent struct {
 	OutputFormat      string            `json:"output_format,omitempty"`       // response.image_generation_call.partial_image
 	PartialImageB64   string            `json:"partial_image_b64,omitempty"`   // response.image_generation_call.partial_image
 	PartialImageIndex int               `json:"partial_image_index,omitempty"` // response.image_generation_call.partial_image
+	Code              json.RawMessage   `json:"code,omitempty"`                // error
+	Message           string            `json:"message,omitempty"`             // error
+	Error             json.RawMessage   `json:"error,omitempty"`               // error (nested form)
 }
 
 type codexToolCallAcc struct {
@@ -83,6 +102,7 @@ type codexToolCallAcc struct {
 }
 
 type codexContentPart struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
+	Type    string `json:"type"`
+	Text    string `json:"text,omitempty"`
+	Refusal string `json:"refusal,omitempty"`
 }

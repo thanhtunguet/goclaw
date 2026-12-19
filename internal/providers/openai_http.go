@@ -16,22 +16,18 @@ import (
 
 func (p *OpenAIProvider) doRequest(ctx context.Context, body any) (io.ReadCloser, error) {
 	// Apply after request middleware: fast mode can otherwise reintroduce a
-	// service tier that the direct Flash API does not accept.
-	if payload, ok := body.(map[string]any); ok && p.isMiniMaxEndpoint() && payload["model"] == "MiniMax-M3.1-Flash" {
-		delete(payload, "service_tier")
+	// service tier that adaptive MiniMax models do not accept.
+	if payload, ok := body.(map[string]any); ok && p.isMiniMaxEndpoint() {
+		if model, _ := payload["model"].(string); miniMaxSupportsReasoningEffort(model) {
+			delete(payload, "service_tier")
+		}
 	}
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("%s: marshal request: %w", p.name, err)
 	}
 
-	// Ollama: route to native /api/chat so options.num_ctx is honored.
-	// The OpenAI-compat shim at /v1/chat/completions silently ignores options.num_ctx.
-	url := p.apiBase + p.chatPath
-	if p.isOllamaEndpoint() {
-		url = p.ollamaNativeURL()
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", p.apiBase+p.chatPath, bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("%s: create request: %w", p.name, err)
 	}
@@ -91,6 +87,9 @@ func (p *OpenAIProvider) parseResponse(resp *openAIResponse, tools ...[]ToolDefi
 	if len(resp.Choices) > 0 {
 		msg := resp.Choices[0].Message
 		result.Content = msg.Content
+		if result.Content == "" {
+			result.Content = msg.Refusal
+		}
 		result.Thinking = msg.ReasoningContent
 		if result.Thinking == "" {
 			result.Thinking = msg.Reasoning

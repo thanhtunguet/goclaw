@@ -56,7 +56,7 @@ func (t *SpawnTool) Parameters() map[string]any {
 			},
 			"model": map[string]any{
 				"type":        "string",
-				"description": "Optional model override (e.g. 'anthropic/claude-sonnet-4-5-20250929')",
+				"description": "Optional model override (e.g. 'anthropic/claude-sonnet-5.5')",
 			},
 			"id": map[string]any{
 				"type":        "string",
@@ -244,12 +244,7 @@ func (t *SpawnTool) executeSubagentSync(ctx context.Context, args map[string]any
 		return ErrorResult(fmt.Sprintf("Subagent '%s' failed: %v", label, err))
 	}
 
-	forUser := fmt.Sprintf("Subagent '%s' completed.", label)
-	if len(result) > 500 {
-		forUser += "\n" + result[:500] + "..."
-	} else {
-		forUser += "\n" + result
-	}
+	forUser := fmt.Sprintf("Subagent '%s' completed.\n%s", label, truncate(result, 500))
 
 	forLLM := fmt.Sprintf("Subagent '%s' completed in %d iterations.\n\nFull result:\n%s",
 		label, iterations, result)

@@ -198,6 +198,7 @@ func (p *CodexProvider) chatStreamOnce(ctx context.Context, req ChatRequest, onC
 		}
 	}
 
+	sawTerminal := false
 	sse := NewSSEScanner(cb)
 	for sse.Next() {
 		data := sse.Data()
@@ -207,6 +208,10 @@ func (p *CodexProvider) chatStreamOnce(ctx context.Context, req ChatRequest, onC
 			continue
 		}
 
+		if event.Type == "response.completed" || event.Type == "response.incomplete" {
+			sawTerminal = true
+		}
+
 		if err := p.processSSEEvent(&event, result, toolCalls, streamState, imageState, wrappedOnChunk, stripThinking); err != nil {
 			return result, emitted || codexResultHasVisibleOutput(result), err
 		}
@@ -214,6 +219,15 @@ func (p *CodexProvider) chatStreamOnce(ctx context.Context, req ChatRequest, onC
 
 	if err := sse.Err(); err != nil {
 		return result, emitted || codexResultHasVisibleOutput(result), fmt.Errorf("%s: stream read error: %w", p.name, err)
+	}
+
+	// A clean EOF is not a completed reply. Codex/Responses streams signal
+	// completion with response.completed/response.incomplete, or [DONE] when
+	// proxies omit the terminal event. Without either, the default FinishReason
+	// "stop" would present a cut stream as complete.
+	if !sawTerminal && !sse.SawDone() {
+		result.FinishReason = ""
+		return result, emitted || codexResultHasVisibleOutput(result), fmt.Errorf("%s: stream ended before response.completed", p.name)
 	}
 
 	// Assemble generated images from image accumulator into ChatResponse.
@@ -286,15 +300,19 @@ func (p *CodexProvider) processSSEEvent(event *codexSSEEvent, result *ChatRespon
 			streamState.registerMessageItem(event.ItemID, event.OutputIndex, event.Item)
 		}
 
-	case "response.output_text.delta":
+	case "response.output_text.delta", "response.refusal.delta":
 		streamState.recordTextDelta(event.ItemID, event.OutputIndex, event.ContentIndex, event.Delta, result, onChunk)
 
 	case "response.output_text.done":
 		streamState.recordFinalText(event.ItemID, event.OutputIndex, event.ContentIndex, event.Text, result, onChunk)
 
+	case "response.refusal.done":
+		streamState.recordFinalText(event.ItemID, event.OutputIndex, event.ContentIndex, event.Refusal, result, onChunk)
+
 	case "response.content_part.done":
-		if event.Part != nil && event.Part.Type == "output_text" {
-			streamState.recordFinalText(event.ItemID, event.OutputIndex, event.ContentIndex, event.Part.Text, result, onChunk)
+		if event.Part != nil {
+			text := codexContent(*event.Part).visibleText()
+			streamState.recordFinalText(event.ItemID, event.OutputIndex, event.ContentIndex, text, result, onChunk)
 		}
 
 	case "response.function_call_arguments.delta":
@@ -378,6 +396,16 @@ func (p *CodexProvider) processSSEEvent(event *codexSSEEvent, result *ChatRespon
 			}
 		}
 
+	case "response.failed", "error":
+		return codexStreamError(event)
+	}
+	return nil
+}
+
+// codexStreamError converts a "response.failed" or "error" SSE event into an error.
+// It returns nil for any other event type.
+func codexStreamError(event *codexSSEEvent) error {
+	switch event.Type {
 	case "response.failed":
 		errMsg := "codex: response failed during generation"
 		if event.Response != nil && event.Response.Error != nil {
@@ -388,6 +416,16 @@ func (p *CodexProvider) processSSEEvent(event *codexSSEEvent, result *ChatRespon
 			}
 		}
 		return errors.New(errMsg)
+
+	case "error":
+		msg := streamErrorMessage(event.Error)
+		if msg == "" {
+			msg = event.Message
+		}
+		if msg == "" {
+			msg = string(event.Code)
+		}
+		return fmt.Errorf("codex: stream error: %s", msg)
 	}
 	return nil
 }

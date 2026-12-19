@@ -47,6 +47,19 @@ func insecureNoAuthOptIn() bool {
 	}
 }
 
+// JoinHostPort builds a "host:port" address from the gateway host setting.
+// IPv6 literals are accepted both bare ("::1") and bracketed ("[::1]").
+func JoinHostPort(host string, port int) string {
+	return net.JoinHostPort(unbracketHost(host), strconv.Itoa(port))
+}
+
+func unbracketHost(host string) string {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		return host[1 : len(host)-1]
+	}
+	return host
+}
+
 func isLoopbackGatewayHost(host string) bool {
 	host = strings.TrimSpace(host)
 	if host == "" {
@@ -81,7 +94,7 @@ func Default() *Config {
 				Workspace:           "~/.goclaw/workspace",
 				RestrictToWorkspace: true,
 				Provider:            "anthropic",
-				Model:               "claude-sonnet-4-5-20250929",
+				Model:               "claude-sonnet-5-5",
 				MaxTokens:           DefaultMaxTokens,
 				Temperature:         DefaultTemperature,
 				MaxToolIterations:   DefaultMaxIterations,

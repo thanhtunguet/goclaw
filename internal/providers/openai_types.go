@@ -1,5 +1,7 @@
 package providers
 
+import "encoding/json"
+
 // OpenAI API response types (internal)
 
 type openAIResponse struct {
@@ -15,6 +17,7 @@ type openAIChoice struct {
 type openAIMessage struct {
 	Role             string            `json:"role"`
 	Content          string            `json:"content"`
+	Refusal          string            `json:"refusal,omitempty"`
 	ReasoningContent string            `json:"reasoning_content,omitempty"`
 	Reasoning        string            `json:"reasoning,omitempty"` // Ollama alias for reasoning_content
 	ToolCalls        []openAIToolCall  `json:"tool_calls,omitempty"`
@@ -74,6 +77,7 @@ type openAIServerToolUse struct {
 type openAIStreamChunk struct {
 	Choices []openAIStreamChoice `json:"choices"`
 	Usage   *openAIUsage         `json:"usage,omitempty"`
+	Error   json.RawMessage      `json:"error,omitempty"` // mid-stream failure; object or string
 }
 
 type openAIStreamChoice struct {
@@ -83,6 +87,7 @@ type openAIStreamChoice struct {
 
 type openAIStreamDelta struct {
 	Content          string                 `json:"content,omitempty"`
+	Refusal          string                 `json:"refusal,omitempty"`
 	ReasoningContent string                 `json:"reasoning_content,omitempty"`
 	Reasoning        string                 `json:"reasoning,omitempty"` // Ollama alias for reasoning_content
 	ToolCalls        []openAIStreamToolCall `json:"tool_calls,omitempty"`

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nextlevelbuilder/goclaw/internal/bgalert"
+	"github.com/nextlevelbuilder/goclaw/internal/config"
 	"github.com/nextlevelbuilder/goclaw/internal/eventbus"
 	"github.com/nextlevelbuilder/goclaw/internal/providers"
 	"github.com/nextlevelbuilder/goclaw/internal/store"
@@ -25,13 +26,18 @@ type ConsolidationDeps struct {
 	EventBus      eventbus.DomainEventBus
 	SystemConfigs store.SystemConfigStore // per-tenant provider config
 	Registry      *providers.Registry     // provider resolution
-	Extractor     EntityExtractor
-	AlertDeps     bgalert.AlertDeps // for reporting non-retryable LLM errors
-	UsageCaps     *usagecaps.Service
+	// Extractor is optional. When nil and KGStore is set, the semantic worker
+	// builds one per event from the tenant's background provider.
+	Extractor EntityExtractor
+	AlertDeps bgalert.AlertDeps // for reporting non-retryable LLM errors
+	UsageCaps *usagecaps.Service
 	// AgentStore is optional: when present, the dreaming worker reads
 	// per-agent overrides from MemoryConfig.Dreaming. If nil, the worker
 	// uses its built-in defaults for every agent.
 	AgentStore store.AgentCRUDStore
+	// AgentDefaults carries config.json agents.defaults — the fallback for
+	// unset agent context_window/max_tokens columns (Issue #1790).
+	AgentDefaults config.AgentDefaults
 }
 
 // Register wires all consolidation workers to the event bus.
@@ -46,12 +52,16 @@ func Register(deps ConsolidationDeps) func() {
 		alertDeps:     deps.AlertDeps,
 		usageCaps:     deps.UsageCaps,
 		agents:        deps.AgentStore,
+		defaults:      deps.AgentDefaults,
 	}
 	semantic := &semanticWorker{
 		kgStore:   deps.KGStore,
 		extractor: deps.Extractor,
 		eventBus:  deps.EventBus,
 		alertDeps: deps.AlertDeps,
+	}
+	if deps.Extractor == nil && deps.KGStore != nil && deps.Registry != nil {
+		semantic.resolveExtractor = newExtractorResolver(deps.Registry, deps.SystemConfigs, deps.UsageCaps)
 	}
 	dedup := &dedupWorker{
 		kgStore: deps.KGStore,
@@ -68,6 +78,7 @@ func Register(deps ConsolidationDeps) func() {
 		debounce:      dreamingDefaultDebounce,
 		resolveConfig: newAgentStoreResolver(deps.AgentStore),
 		agents:        deps.AgentStore,
+		defaults:      deps.AgentDefaults,
 	}
 
 	unsub1 := deps.EventBus.Subscribe(eventbus.EventSessionCompleted, episodic.Handle)

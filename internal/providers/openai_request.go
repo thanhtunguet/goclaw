@@ -79,7 +79,7 @@ func (p *OpenAIProvider) buildRequestBody(model string, req ChatRequest, stream 
 		// DeepSeek enforces the same rule, but only once the conversation is in
 		// thinking mode (historyHasReasoning).
 		wireAssistantReasoning := openAIWireAssistantReasoningContent(model)
-		if strings.EqualFold(modelFamily(model), "minimax-m3.1-flash") {
+		if miniMaxSupportsReasoningEffort(modelFamily(model)) {
 			wireAssistantReasoning = p.isMiniMaxEndpoint()
 		} else if p.isMiniMaxEndpoint() && strings.EqualFold(modelFamily(model), "minimax-m3") {
 			wireAssistantReasoning = true
@@ -261,7 +261,7 @@ func (p *OpenAIProvider) buildRequestBody(model string, req ChatRequest, stream 
 				slog.Debug("max_tokens clamped to 4096 for Fireworks non-streaming request", "provider", p.name, "model", model)
 			}
 		}
-		if strings.HasPrefix(capabilityModel, "gpt-5") || strings.HasPrefix(capabilityModel, "o1") || strings.HasPrefix(capabilityModel, "o3") || strings.HasPrefix(capabilityModel, "o4") {
+		if strings.HasPrefix(capabilityModel, "gpt-5") || strings.HasPrefix(capabilityModel, "gpt-6") || strings.HasPrefix(capabilityModel, "o1") || strings.HasPrefix(capabilityModel, "o3") || strings.HasPrefix(capabilityModel, "o4") {
 			body["max_completion_tokens"] = v
 		} else {
 			body["max_tokens"] = v
@@ -272,10 +272,13 @@ func (p *OpenAIProvider) buildRequestBody(model string, req ChatRequest, stream 
 		// This is a model-level constraint, not provider-specific — applies to both OpenAI and Azure.
 		// Note: gpt-5.X flagship models (gpt-5.1, gpt-5.4, gpt-5.5) DO support temperature;
 		// the locked ones are the base gpt-5, gpt-5-chat, and the mini/nano reasoning variants.
+		// GPT-6 accepts a custom temperature only with reasoning_effort "none", which its
+		// reasoning levels here do not include.
 		skipTemp := capabilityModel == "gpt-5" ||
 			strings.HasPrefix(capabilityModel, "gpt-5-chat") ||
 			strings.HasPrefix(capabilityModel, "gpt-5-mini") ||
 			strings.HasPrefix(capabilityModel, "gpt-5-nano") ||
+			strings.HasPrefix(capabilityModel, "gpt-6") ||
 			strings.HasPrefix(capabilityModel, "o1") ||
 			strings.HasPrefix(capabilityModel, "o3") ||
 			strings.HasPrefix(capabilityModel, "o4")
@@ -292,9 +295,10 @@ func (p *OpenAIProvider) buildRequestBody(model string, req ChatRequest, stream 
 
 	// reasoning_effort is OpenAI-specific; do not send to third-party OpenAI-compatible APIs.
 	if level, ok := req.Options[OptThinkingLevel].(string); ok && level != "" && level != "off" {
-		// MiniMax Flash is registered for runtime resolution, but its wire field
+		// Adaptive MiniMax models are registered for runtime resolution, but their wire field
 		// remains native-endpoint-only and is handled by the guarded block below.
-		if !strings.EqualFold(capabilityModel, "minimax-m3.1-flash") && openAIModelSupportsReasoningEffort(model) {
+		if !miniMaxSupportsReasoningEffort(capabilityModel) && openAIModelSupportsReasoningEffort(model) &&
+			(len(req.Tools) == 0 || !reasoningEffortRejectedWithTools(model)) {
 			body[OptReasoningEffort] = level
 		}
 	}
@@ -312,9 +316,9 @@ func (p *OpenAIProvider) buildRequestBody(model string, req ChatRequest, stream 
 		}
 	}
 
-	// Flash is always adaptive and accepts only these effort values. Omitting
+	// M4 and Flash are always adaptive and accept only these effort values. Omitting
 	// off/none leaves the API's default effort in place instead of disabling it.
-	if p.isMiniMaxEndpoint() && model == "MiniMax-M3.1-Flash" {
+	if p.isMiniMaxEndpoint() && miniMaxSupportsReasoningEffort(model) {
 		level, _ := req.Options[OptThinkingLevel].(string)
 		switch level {
 		case "low", "medium", "high", "xhigh", "max":
@@ -453,6 +457,18 @@ func openAIModelSupportsReasoningEffort(model string) bool {
 		}
 	}
 	return false
+}
+
+// reasoningEffortRejectedWithTools is true for models that return HTTP 400 when
+// a Chat Completions request has both reasoning_effort and function tools.
+// The flag lives on the model's entry in reasoningCapabilityEntries. Every
+// model there also passes openAIModelSupportsReasoningEffort, so setting the
+// flag is the only change needed for another model. buildRequestBody drops the field for any tools,
+// not just function tools: native tools with reasoning_effort are untested on
+// these models, and dropping the field there only loses the effort level.
+func reasoningEffortRejectedWithTools(model string) bool {
+	capability := LookupReasoningCapability(model)
+	return capability != nil && capability.ToolsIncompatibleWithReasoningEffort
 }
 
 // buildToolsPayload serializes tools for the OpenAI-compat tools array.

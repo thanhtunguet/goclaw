@@ -41,6 +41,9 @@ func (c *Config) MaskedCopy() *Config {
 	maskNonEmpty(&cp.Providers.ZaiCoding.APIKey)
 	maskNonEmpty(&cp.Providers.OllamaCloud.APIKey)
 	maskNonEmpty(&cp.Providers.Vertex.APIKey)
+	maskNonEmpty(&cp.Providers.Novita.APIKey)
+	maskNonEmpty(&cp.Providers.BytePlus.APIKey)
+	maskNonEmpty(&cp.Providers.BytePlusCoding.APIKey)
 
 	// Mask gateway token
 	maskNonEmpty(&cp.Gateway.Token)
@@ -58,11 +61,18 @@ func (c *Config) MaskedCopy() *Config {
 	maskNonEmpty(&cp.Channels.Feishu.AppSecret)
 	maskNonEmpty(&cp.Channels.Feishu.EncryptKey)
 	maskNonEmpty(&cp.Channels.Feishu.VerificationToken)
+	maskNonEmpty(&cp.Channels.Telegram.STTAPIKey)
+	maskNonEmpty(&cp.Channels.Discord.STTAPIKey)
+	maskNonEmpty(&cp.Channels.Feishu.STTAPIKey)
+	maskNonEmpty(&cp.Channels.Slack.UserToken)
 
 	// Mask TTS API keys
 	maskNonEmpty(&cp.Tts.OpenAI.APIKey)
 	maskNonEmpty(&cp.Tts.ElevenLabs.APIKey)
 	maskNonEmpty(&cp.Tts.MiniMax.APIKey)
+	maskNonEmpty(&cp.Tts.Gemini.APIKey)
+	maskNonEmpty(&cp.Tts.DashScope.APIKey)
+	maskNonEmpty(&cp.Tts.OpenAICompat.APIKey)
 
 	// Mask Tailscale auth key
 	maskNonEmpty(&cp.Tailscale.AuthKey)
@@ -116,6 +126,8 @@ func (c *Config) StripSecrets() {
 	c.Tts.OpenAI.APIKey = ""
 	c.Tts.ElevenLabs.APIKey = ""
 	c.Tts.MiniMax.APIKey = ""
+	c.Tts.Gemini.APIKey = ""
+	c.Tts.DashScope.APIKey = ""
 
 	// Tailscale auth key
 	c.Tailscale.AuthKey = ""
@@ -152,6 +164,9 @@ func (c *Config) StripMaskedSecrets() {
 	stripIfMasked(&c.Providers.ZaiCoding.APIKey)
 	stripIfMasked(&c.Providers.OllamaCloud.APIKey)
 	stripIfMasked(&c.Providers.Vertex.APIKey)
+	stripIfMasked(&c.Providers.Novita.APIKey)
+	stripIfMasked(&c.Providers.BytePlus.APIKey)
+	stripIfMasked(&c.Providers.BytePlusCoding.APIKey)
 
 	// Gateway token
 	stripIfMasked(&c.Gateway.Token)
@@ -169,14 +184,47 @@ func (c *Config) StripMaskedSecrets() {
 	stripIfMasked(&c.Channels.Feishu.AppSecret)
 	stripIfMasked(&c.Channels.Feishu.EncryptKey)
 	stripIfMasked(&c.Channels.Feishu.VerificationToken)
+	stripIfMasked(&c.Channels.Telegram.STTAPIKey)
+	stripIfMasked(&c.Channels.Discord.STTAPIKey)
+	stripIfMasked(&c.Channels.Feishu.STTAPIKey)
+	stripIfMasked(&c.Channels.Slack.UserToken)
 
 	// TTS API keys
 	stripIfMasked(&c.Tts.OpenAI.APIKey)
 	stripIfMasked(&c.Tts.ElevenLabs.APIKey)
 	stripIfMasked(&c.Tts.MiniMax.APIKey)
+	stripIfMasked(&c.Tts.Gemini.APIKey)
+	stripIfMasked(&c.Tts.DashScope.APIKey)
+	stripIfMasked(&c.Tts.OpenAICompat.APIKey)
 
 	// Tailscale auth key
 	stripIfMasked(&c.Tailscale.AuthKey)
+}
+
+// fileSecretFields lists masked secrets that stay in config.json: providers, STT
+// and TTS are set up at startup before config_secrets is applied.
+func (c *Config) fileSecretFields() []*string {
+	return []*string{
+		&c.Providers.Novita.APIKey,
+		&c.Providers.BytePlus.APIKey,
+		&c.Providers.BytePlusCoding.APIKey,
+		&c.Channels.Telegram.STTAPIKey,
+		&c.Channels.Discord.STTAPIKey,
+		&c.Channels.Feishu.STTAPIKey,
+		&c.Channels.Slack.UserToken,
+		&c.Tts.OpenAICompat.APIKey,
+	}
+}
+
+// RestoreMaskedSecrets replaces "***" in those fields with the value from
+// current, so a client echoing config.get does not overwrite the real secret.
+func (c *Config) RestoreMaskedSecrets(current *Config) {
+	currentFields := current.fileSecretFields()
+	for i, field := range c.fileSecretFields() {
+		if *field == secretMask {
+			*field = *currentFields[i]
+		}
+	}
 }
 
 // ApplyDBSecrets overlays secrets from the config_secrets table onto the config.
@@ -195,6 +243,8 @@ func (c *Config) ApplyDBSecrets(secrets map[string]string) {
 	apply("tts.elevenlabs.api_key", &c.Tts.ElevenLabs.APIKey)
 	apply("tts.minimax.api_key", &c.Tts.MiniMax.APIKey)
 	apply("tts.minimax.group_id", &c.Tts.MiniMax.GroupID)
+	apply("tts.gemini.api_key", &c.Tts.Gemini.APIKey)
+	apply("tts.dashscope.api_key", &c.Tts.DashScope.APIKey)
 	apply("tailscale.auth_key", &c.Tailscale.AuthKey)
 }
 
@@ -215,6 +265,8 @@ func (c *Config) ExtractDBSecrets() map[string]string {
 	collect("tts.elevenlabs.api_key", c.Tts.ElevenLabs.APIKey)
 	collect("tts.minimax.api_key", c.Tts.MiniMax.APIKey)
 	collect("tts.minimax.group_id", c.Tts.MiniMax.GroupID)
+	collect("tts.gemini.api_key", c.Tts.Gemini.APIKey)
+	collect("tts.dashscope.api_key", c.Tts.DashScope.APIKey)
 	collect("tailscale.auth_key", c.Tailscale.AuthKey)
 
 	return secrets

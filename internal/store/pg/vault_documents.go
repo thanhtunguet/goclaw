@@ -326,6 +326,19 @@ func (s *PGVaultStore) DeleteDocument(ctx context.Context, tenantID, agentID, pa
 	return err
 }
 
+func (s *PGVaultStore) DeleteDocumentByID(ctx context.Context, tenantID, id string) error {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return fmt.Errorf("vault delete document by id: id: %w", err)
+	}
+	tid, err := parseUUID(tenantID)
+	if err != nil {
+		return fmt.Errorf("vault delete document by id: tenant: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM vault_documents WHERE id = $1 AND tenant_id = $2`, uid, tid)
+	return err
+}
+
 // ListDocuments returns vault documents for a tenant+agent with optional filters.
 func (s *PGVaultStore) ListDocuments(ctx context.Context, tenantID, agentID string, opts store.VaultListOptions) ([]store.VaultDocument, error) {
 	tid, err := parseUUID(tenantID)
@@ -789,8 +802,9 @@ func (s *PGVaultStore) ListTreeEntries(ctx context.Context, tenantID string, opt
 	if prefix == "" {
 		fileQ += " AND path NOT LIKE '%/%'"
 	} else {
-		fileQ += fmt.Sprintf(" AND path LIKE $%d AND path NOT LIKE $%d", fp, fp+1)
-		fileArgs = append(fileArgs, prefix+"%", prefix+"%/%")
+		escaped := escapeLike(prefix)
+		fileQ += fmt.Sprintf(` AND path LIKE $%d ESCAPE '\' AND path NOT LIKE $%d ESCAPE '\'`, fp, fp+1)
+		fileArgs = append(fileArgs, escaped+"%", escaped+"%/%")
 		fp += 2
 	}
 	fileQ, fileArgs, fp = appendTreeFilters(fileQ, fileArgs, fp, opts)
@@ -802,8 +816,9 @@ func (s *PGVaultStore) ListTreeEntries(ctx context.Context, tenantID string, opt
 	if prefix == "" {
 		deepQ += " AND path LIKE '%/%'"
 	} else {
-		deepQ += fmt.Sprintf(" AND path LIKE $%d", dp)
-		deepArgs = append(deepArgs, prefix+"%/%")
+		escaped := escapeLike(prefix)
+		deepQ += fmt.Sprintf(` AND path LIKE $%d ESCAPE '\'`, dp)
+		deepArgs = append(deepArgs, escaped+"%/%")
 		dp++
 	}
 	deepQ, deepArgs, _ = appendTreeFilters(deepQ, deepArgs, dp, opts)

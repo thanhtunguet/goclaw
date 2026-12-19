@@ -2,7 +2,9 @@ package providers
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -22,6 +24,8 @@ type OllamaProvider struct {
 	defaultModel string
 	apiKey       string
 	numCtx       *int
+	parsedURL    *url.URL
+	httpClient   *http.Client
 	client       *ollamaapi.Client
 	retryConfig  RetryConfig
 
@@ -35,6 +39,10 @@ type OllamaProvider struct {
 	// should ask Ollama to emit visible reasoning/thinking tokens.
 	// nil = default off (see buildRequest).
 	thinkingEnabled *bool
+
+	// honorThinkingLevel stops a request that asks for a thinking level from
+	// being sent with think=false. Set for OpenAI-compat providers only.
+	honorThinkingLevel bool
 }
 
 // NewOllamaProvider creates an OllamaProvider.
@@ -65,10 +73,46 @@ func NewOllamaProvider(name, apiBase, defaultModel string, numCtx *int, httpClie
 		apiBase:      base,
 		defaultModel: defaultModel,
 		numCtx:       numCtx,
+		parsedURL:    parsedURL,
+		httpClient:   httpClient,
 		client:       ollamaapi.NewClient(parsedURL, httpClient),
 		retryConfig:  DefaultRetryConfig(),
 		ctxCache:     make(map[string]int),
 	}
+}
+
+// bearerAuthTransport wraps an http.RoundTripper to inject an Authorization: Bearer header.
+type bearerAuthTransport struct {
+	base   http.RoundTripper
+	apiKey string
+}
+
+func (t *bearerAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Set("Authorization", "Bearer "+t.apiKey)
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
+}
+
+// WithAPIKey configures a Bearer token sent as the Authorization header on all
+// Ollama requests (/api/chat and /api/show). An empty key leaves requests
+// unauthenticated.
+func (p *OllamaProvider) WithAPIKey(apiKey string) *OllamaProvider {
+	p.apiKey = apiKey
+	client := p.httpClient
+	if apiKey != "" {
+		c := *p.httpClient
+		c.Transport = &bearerAuthTransport{
+			base:   p.httpClient.Transport,
+			apiKey: apiKey,
+		}
+		client = &c
+	}
+	p.client = ollamaapi.NewClient(p.parsedURL, client)
+	return p
 }
 
 // resolveNumCtx returns the context window to request for a given model.
@@ -170,21 +214,26 @@ func (p *OllamaProvider) Chat(ctx context.Context, req ChatRequest) (*ChatRespon
 // ChatStream sends a streaming chat request to Ollama, calling onChunk for each
 // content delta, and returns the accumulated final response.
 func (p *OllamaProvider) ChatStream(ctx context.Context, req ChatRequest, onChunk func(StreamChunk)) (*ChatResponse, error) {
-	result := &ChatResponse{FinishReason: "stop"}
+	// Set when the stream fails after output already reached the caller.
+	var partialErr error
 
 	fn := func() (*ChatResponse, error) {
 		acc := &ChatResponse{FinishReason: "stop"}
+		emitted := false
+		sawDone := false
 
 		streamFn := func(resp ollamaapi.ChatResponse) error {
 			delta := resp.Message.Content
 			if delta != "" {
 				acc.Content += delta
+				emitted = true
 				onChunk(StreamChunk{Content: delta})
 			}
 
 			thinking := resp.Message.Thinking
 			if thinking != "" {
 				acc.Thinking += thinking
+				emitted = true
 				onChunk(StreamChunk{Thinking: thinking})
 			}
 
@@ -205,6 +254,7 @@ func (p *OllamaProvider) ChatStream(ctx context.Context, req ChatRequest, onChun
 			}
 
 			if resp.Done {
+				sawDone = true
 				acc.FinishReason = mapDoneReason(resp.DoneReason)
 				if len(acc.ToolCalls) > 0 && acc.FinishReason != "length" {
 					acc.FinishReason = "tool_calls"
@@ -219,14 +269,29 @@ func (p *OllamaProvider) ChatStream(ctx context.Context, req ChatRequest, onChun
 			return nil
 		}
 
-		if err := p.client.Chat(ctx, p.buildRequest(ctx, req, true), streamFn); err != nil {
-			return nil, fmt.Errorf("%s: chat stream: %w", p.name, err)
+		err := p.client.Chat(ctx, p.buildRequest(ctx, req, true), streamFn)
+		if err == nil && !sawDone {
+			// The body closed cleanly without the final done=true chunk: the
+			// reply is cut short, not finished.
+			err = errors.New("stream ended before done")
+		}
+		if err != nil {
+			err = fmt.Errorf("%s: chat stream: %w", p.name, err)
+			// Replaying would duplicate the chunks already delivered, so
+			// hide the error from RetryDo and surface it below.
+			if emitted {
+				partialErr = err
+				return nil, nil
+			}
+			return nil, err
 		}
 		return acc, nil
 	}
 
-	var chatErr error
-	result, chatErr = RetryDo(ctx, p.retryConfig, fn)
+	result, chatErr := RetryDo(ctx, p.retryConfig, fn)
+	if partialErr != nil {
+		return nil, partialErr
+	}
 	return result, chatErr
 }
 
@@ -237,12 +302,32 @@ func (p *OllamaProvider) buildRequest(ctx context.Context, req ChatRequest, stre
 		model = p.defaultModel
 	}
 
+	toolNameByID := buildToolNameIndex(req.Messages)
 	msgs := make([]ollamaapi.Message, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		msg := ollamaapi.Message{
 			Role:       m.Role,
 			Content:    m.Content,
 			ToolCallID: m.ToolCallID,
+		}
+		if m.Role == "tool" {
+			name := m.ToolName
+			if name == "" {
+				name = toolNameByID[m.ToolCallID]
+			}
+			msg.ToolName = name
+		}
+		// Native /api/chat takes raw image bytes; URL-only images are not supported.
+		for _, img := range m.Images {
+			if img.Data == "" {
+				continue
+			}
+			data, err := base64.StdEncoding.DecodeString(img.Data)
+			if err != nil {
+				slog.Warn("ollama: skipping image with invalid base64 data", "mime_type", img.MimeType, "error", err)
+				continue
+			}
+			msg.Images = append(msg.Images, ollamaapi.ImageData(data))
 		}
 		// Map outgoing tool calls on assistant messages.
 		for _, tc := range m.ToolCalls {
@@ -276,6 +361,11 @@ func (p *OllamaProvider) buildRequest(ctx context.Context, req ChatRequest, stre
 		thinkingEnabled = *p.thinkingEnabled
 	}
 	ollamaReq.Think = &ollamaapi.ThinkValue{Value: thinkingEnabled}
+	if p.thinkingEnabled == nil && p.honorThinkingLevel {
+		if level, _ := req.Options[OptThinkingLevel].(string); level != "" && level != "off" {
+			ollamaReq.Think = nil // leave the model's own default in place
+		}
+	}
 
 	// Inject tools.
 	for _, td := range req.Tools {

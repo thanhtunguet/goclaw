@@ -211,6 +211,11 @@ func (s *SQLiteVaultStore) DeleteDocument(ctx context.Context, tenantID, agentID
 	return err
 }
 
+func (s *SQLiteVaultStore) DeleteDocumentByID(ctx context.Context, tenantID, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM vault_documents WHERE id = ? AND tenant_id = ?`, id, tenantID)
+	return err
+}
+
 // ListDocuments returns vault documents with optional scope/type filters.
 func (s *SQLiteVaultStore) ListDocuments(ctx context.Context, tenantID, agentID string, opts store.VaultListOptions) ([]store.VaultDocument, error) {
 	q := `SELECT id, tenant_id, agent_id, team_id, chat_id, scope, custom_scope, path, path_basename, title, doc_type, content_hash, summary, metadata, created_at, updated_at
@@ -444,8 +449,9 @@ func (s *SQLiteVaultStore) ListTreeEntries(ctx context.Context, tenantID string,
 	if prefix == "" {
 		fileQ += " AND path NOT LIKE '%/%'"
 	} else {
-		fileQ += " AND path LIKE ? AND path NOT LIKE ?"
-		fileArgs = append(fileArgs, prefix+"%", prefix+"%/%")
+		escaped := escapeLike(prefix)
+		fileQ += ` AND path LIKE ? ESCAPE '\' AND path NOT LIKE ? ESCAPE '\'`
+		fileArgs = append(fileArgs, escaped+"%", escaped+"%/%")
 	}
 	fileQ, fileArgs = sqliteAppendTreeFilters(fileQ, fileArgs, opts)
 	fileQ += " ORDER BY path"
@@ -455,8 +461,9 @@ func (s *SQLiteVaultStore) ListTreeEntries(ctx context.Context, tenantID string,
 	if prefix == "" {
 		deepQ += " AND path LIKE '%/%'"
 	} else {
-		deepQ += " AND path LIKE ?"
-		deepArgs = append(deepArgs, prefix+"%/%")
+		escaped := escapeLike(prefix)
+		deepQ += ` AND path LIKE ? ESCAPE '\'`
+		deepArgs = append(deepArgs, escaped+"%/%")
 	}
 	deepQ, deepArgs = sqliteAppendTreeFilters(deepQ, deepArgs, opts)
 	deepQ += " LIMIT 50000"
